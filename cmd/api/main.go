@@ -20,6 +20,7 @@ import (
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/redis"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
 )
 
 func main() {
@@ -76,6 +77,7 @@ func run() error {
 		Verifier:      auth.NewVerifier(secret),
 		ResolveTenant: tenantResolver.Resolve,
 		Puller:        syncpull.NewService(pool, secret),
+		Pusher:        syncpush.NewService(pool, redisClient),
 	})
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
