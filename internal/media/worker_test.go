@@ -1,8 +1,11 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,5 +53,23 @@ func TestHandleMessageRoutesMalformedJobToDLQ(t *testing.T) {
 		if env.Reason != ReasonMalformedJob {
 			t.Errorf("dlq %d reason = %q, want %q", i, env.Reason, ReasonMalformedJob)
 		}
+	}
+}
+
+func TestHandleMessageDLQEmitsAuditEvent(t *testing.T) {
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+
+	pub := &fakePublisher{}
+	worker := NewWorker(nil, nil, pub, DefaultConfig())
+	if err := worker.HandleMessage(context.Background(), []byte("not-json")); err != nil {
+		t.Fatalf("HandleMessage: %v", err)
+	}
+	text := logs.String()
+	if !strings.Contains(text, `"event":"dlq_placed"`) ||
+		!strings.Contains(text, `"reason":"MALFORMED_JOB"`) {
+		t.Errorf("DLQ audit event missing from logs: %s", text)
 	}
 }

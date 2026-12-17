@@ -7,9 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -17,11 +21,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
 
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/testutil"
 )
 
@@ -222,7 +229,7 @@ func TestMediaWorkerIntegration(t *testing.T) {
 	env := newWorkerEnv(t)
 	cfg := media.Config{
 		MaxAttempts: 3,
-		RetryDelays: []time.Duration{20 * time.Millisecond, 40 * time.Millisecond},
+		RetryDelays: []time.Duration{time.Second, 800 * time.Millisecond},
 		Jitter:      0,
 	}
 	env.startWorker(cfg)
@@ -275,6 +282,98 @@ func TestMediaWorkerIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("crash after derived write before metadata update is idempotent", func(t *testing.T) {
+		recordUID := "ord_crash"
+		originalKey := "tenant_acme/orders/ord_crash/original/01CRASH/photo.png"
+		derivedKey := "tenant_acme/orders/ord_crash/derived/01CRASH/photo.png"
+		env.insertAsset("acme", recordUID, originalKey, "image/png", int64(len(imageData)))
+		if err := env.store.Put(env.ctx, originalKey, "image/png", imageData); err != nil {
+			t.Fatalf("put original: %v", err)
+		}
+		err := postgres.TenantTx(env.ctx, env.pool, "acme", func(tx pgx.Tx) error {
+			if _, err := tx.Exec(env.ctx, `CREATE SEQUENCE ready_fail_seq`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(env.ctx, `
+				CREATE FUNCTION fail_ready_update() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					IF NEW.processing_status = 'ready' THEN
+						PERFORM nextval('tenant_acme.ready_fail_seq');
+						RAISE EXCEPTION 'injected metadata update failure';
+					END IF;
+					RETURN NEW;
+				END $$`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(env.ctx, `
+				CREATE TRIGGER fail_ready_update_trg BEFORE UPDATE ON media_assets
+				FOR EACH ROW EXECUTE FUNCTION fail_ready_update()`)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("install ready fail trigger: %v", err)
+		}
+
+		env.publishJob("acme", recordUID, originalKey)
+
+		// Wait until the worker has written the derived object and failed the
+		// metadata update, simulating a crash between storage write and DB update.
+		deadline := time.Now().Add(5 * time.Second)
+		failedUpdate := false
+		for time.Now().Before(deadline) {
+			var called bool
+			if err := env.pool.QueryRow(env.ctx, `SELECT is_called FROM tenant_acme.ready_fail_seq`).Scan(&called); err == nil && called {
+				failedUpdate = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !failedUpdate {
+			t.Fatal("worker never attempted metadata update while trigger was active")
+		}
+		firstThumb, err := env.store.Get(env.ctx, derivedKey)
+		if err != nil {
+			t.Fatalf("derived object missing after failed update: %v", err)
+		}
+
+		err = postgres.TenantTx(env.ctx, env.pool, "acme", func(tx pgx.Tx) error {
+			for _, stmt := range []string{
+				`DROP TRIGGER fail_ready_update_trg ON media_assets`,
+				`DROP FUNCTION fail_ready_update()`,
+				`DROP SEQUENCE ready_fail_seq`,
+			} {
+				if _, err := tx.Exec(env.ctx, stmt); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("drop ready fail trigger: %v", err)
+		}
+
+		state := env.waitAsset("acme", originalKey, func(s workerAssetState) bool {
+			return s.status == media.StatusReady
+		})
+		var derived map[string]string
+		if err := json.Unmarshal([]byte(state.derivedKeys), &derived); err != nil {
+			t.Fatalf("decode derived_keys: %v", err)
+		}
+		if len(derived) != 1 || derived["thumbnail"] != derivedKey {
+			t.Errorf("derived_keys = %v, want only thumbnail %s", derived, derivedKey)
+		}
+		secondThumb, err := env.store.Get(env.ctx, derivedKey)
+		if err != nil {
+			t.Fatalf("get redelivered thumbnail: %v", err)
+		}
+		if !bytes.Equal(firstThumb, secondThumb) {
+			t.Error("redelivered worker overwrote derived key with different bytes")
+		}
+		if depth := env.queueDepth(queue.MediaDLQ); depth != 0 {
+			t.Errorf("crash/retry left %d DLQ messages, want 0", depth)
+		}
+	})
+
 	t.Run("transient failures retry with backoff then DLQ", func(t *testing.T) {
 		missingKey := "tenant_acme/orders/ord_2/original/01DEF/photo.png"
 		env.insertAsset("acme", "ord_2", missingKey, "image/png", 100)
@@ -320,4 +419,85 @@ func TestMediaWorkerIntegration(t *testing.T) {
 			t.Errorf("poison job entered retry queue")
 		}
 	})
+}
+
+// Reconnect storm: with the worker stopped, jobs accumulate while API endpoints
+// stay responsive; starting the worker drains the backlog to ready.
+func TestMediaWorkerReconnectStormIntegration(t *testing.T) {
+	env := newWorkerEnv(t)
+	const tenantID = "acme"
+	const jobs = 5
+	secret := []byte("storm-secret")
+	expectedVersion, err := provision.LatestVersion()
+	if err != nil {
+		t.Fatalf("provision.LatestVersion: %v", err)
+	}
+	handler := httpapi.NewHandler(httpapi.Deps{
+		Ping:          func(ctx context.Context) error { return postgres.Ping(ctx, env.pool) },
+		Verifier:      auth.NewVerifier(secret),
+		ResolveTenant: postgres.NewTenantResolver(env.pool, expectedVersion).Resolve,
+		Puller:        syncpull.NewService(env.pool, secret),
+	})
+
+	imageData := workerTestPNG(t, 120, 80)
+	fileKeys := make([]string, 0, jobs)
+	for i := 0; i < jobs; i++ {
+		recordUID := fmt.Sprintf("ord_storm_%d", i)
+		fileKey := fmt.Sprintf("tenant_acme/orders/%s/original/01STORM%d/photo.png", recordUID, i)
+		env.insertAsset(tenantID, recordUID, fileKey, "image/png", int64(len(imageData)))
+		if err := env.store.Put(env.ctx, fileKey, "image/png", imageData); err != nil {
+			t.Fatalf("put storm original %d: %v", i, err)
+		}
+		env.publishJob(tenantID, recordUID, fileKey)
+		fileKeys = append(fileKeys, fileKey)
+	}
+	if depth := env.queueDepth(queue.MediaQueue); depth < jobs {
+		t.Fatalf("queue depth with worker stopped = %d, want at least %d", depth, jobs)
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("healthz during backlog = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	token, err := auth.Sign(secret, auth.Claims{
+		Subject: "user_1",
+		Tenant:  tenantID,
+		Expiry:  time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("auth.Sign: %v", err)
+	}
+	since := url.Values{"since": {syncpull.FormatTimestamp(time.Now().UTC().Add(-time.Minute))}}
+	req := httptest.NewRequest(http.MethodGet, "/sync?"+since.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("pull sync during backlog = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	env.startWorker(media.Config{
+		MaxAttempts: 3,
+		RetryDelays: []time.Duration{20 * time.Millisecond, 40 * time.Millisecond},
+		Jitter:      0,
+	})
+	for _, fileKey := range fileKeys {
+		state := env.waitAsset(tenantID, fileKey, func(s workerAssetState) bool {
+			return s.status == media.StatusReady
+		})
+		if state.status != media.StatusReady {
+			t.Errorf("storm asset %s status = %q, want ready", fileKey, state.status)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && env.queueDepth(queue.MediaQueue) > 0 {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if depth := env.queueDepth(queue.MediaQueue); depth != 0 {
+		t.Errorf("media.process depth after drain = %d, want 0", depth)
+	}
+	if depth := env.queueDepth(queue.MediaDLQ); depth != 0 {
+		t.Errorf("media.process.dlq depth after drain = %d, want 0", depth)
+	}
 }

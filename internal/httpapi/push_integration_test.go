@@ -874,4 +874,15 @@ func TestSyncPushRedisOutageIntegration(t *testing.T) {
 	if val, err := env.rdb.Get(env.ctx, "t:outage:sync:synced:orders:ord_up").Result(); err != nil || val != "1" {
 		t.Errorf("rebuilt ord_up synced marker = %q err=%v", val, err)
 	}
+	if ok, _, uids := env.getSyncRequest("outage", "req_up"); !ok || len(uids) != 1 || uids[0] != "ord_up" {
+		t.Errorf("req_up sync_requests row ok=%v uids=%v", ok, uids)
+	}
+	upReplay := decodePushCommit(t, env.post("/sync/batches/commit", "outage", commitUp, "req_up"))
+	if upReplay.Status != syncpush.CommitStatusReplayed ||
+		len(upReplay.CommittedUIDs) != 1 || upReplay.CommittedUIDs[0] != "ord_up" {
+		t.Errorf("req_up replay after reconcile = %+v", upReplay)
+	}
+	if _, version, _, _, _ := env.getOrder("outage", "ord_up"); version != 1 {
+		t.Errorf("ord_up version after reconcile replay = %d, want 1", version)
+	}
 }

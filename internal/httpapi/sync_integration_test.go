@@ -577,6 +577,146 @@ func TestSyncPullPostgresIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("large tenant uses updated_at index and bounded pagination", func(t *testing.T) {
+		env.provisionTenant("large")
+		base := env.dbNow()
+		env.execTenant("large", `
+			INSERT INTO orders (uid, version, status, payload, created_at, updated_at)
+			SELECT 'ord_bulk_' || g, 1, 'confirmed', jsonb_build_object('n', g),
+			       $1::timestamptz - (g * interval '1 millisecond'),
+			       $1::timestamptz - (g * interval '1 millisecond')
+			FROM generate_series(1, 10000) g`, base)
+		env.execControl(`ANALYZE tenant_large.orders`)
+
+		since := base.Add(-30 * time.Second)
+		cursor := env.dbNow().Add(time.Minute)
+		planQuery := fmt.Sprintf(`
+			EXPLAIN (FORMAT TEXT)
+			SELECT uid, version, status, payload, updated_at
+			FROM orders
+			WHERE updated_at > '%s'::timestamptz
+			  AND updated_at <= '%s'::timestamptz
+			  AND (updated_at, uid) > ('1970-01-01T00:00:00.000000Z'::timestamptz, '')
+			ORDER BY updated_at, uid
+			LIMIT 101`,
+			syncpull.FormatTimestamp(since), syncpull.FormatTimestamp(cursor))
+		var plan []string
+		err := postgres.TenantTx(env.ctx, env.pool, "large", func(tx pgx.Tx) error {
+			rows, err := tx.Query(env.ctx, planQuery)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					return err
+				}
+				plan = append(plan, line)
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			t.Fatalf("explain pull query: %v", err)
+		}
+		planText := strings.Join(plan, "\n")
+		if !strings.Contains(planText, "orders_updated_at_uid_idx") {
+			t.Errorf("pull query plan does not use orders_updated_at_uid_idx:\n%s", planText)
+		}
+
+		token := env.token("large", "user_1", time.Now().Add(time.Hour))
+		values := url.Values{
+			"since": {syncpull.FormatTimestamp(since)},
+			"limit": {"500"},
+		}
+		page, _ := decodePull(t, env.request("/sync?"+values.Encode(), token, nil))
+		firstCursor := page.Cursor
+		checkCursor(t, firstCursor)
+		firstUIDs := recordUIDs(page.Records)
+		if len(firstUIDs) != 500 {
+			t.Errorf("first page records = %d, want 500", len(firstUIDs))
+		}
+		seen := make(map[string]bool, 10000)
+		addRecords := func(records []recordBody) {
+			for _, record := range records {
+				if seen[record.UID] {
+					t.Errorf("duplicate uid %s across pages", record.UID)
+				}
+				seen[record.UID] = true
+			}
+		}
+		addRecords(page.Records)
+		pages := 1
+		for page.HasMore {
+			if page.NextPageToken == "" {
+				t.Fatal("has_more true without next_page_token")
+			}
+			if pages >= 25 {
+				t.Fatal("pagination did not finish within 25 pages")
+			}
+			if len(page.Records) > 500 {
+				t.Errorf("page records = %d, exceeds limit 500", len(page.Records))
+			}
+			page, _ = decodePull(t, env.request("/sync?page_token="+url.QueryEscape(page.NextPageToken), token, nil))
+			if page.Cursor != firstCursor {
+				t.Errorf("page cursor = %q, want fixed %q", page.Cursor, firstCursor)
+			}
+			addRecords(page.Records)
+			pages++
+		}
+		if pages != 20 {
+			t.Errorf("pages = %d, want 20 for 10000 records at limit 500", pages)
+		}
+		if len(seen) != 10000 {
+			t.Errorf("unique records = %d, want 10000", len(seen))
+		}
+		repeated, _ := decodePull(t, env.request("/sync?"+values.Encode(), token, nil))
+		repeatedUIDs := recordUIDs(repeated.Records)
+		if len(repeatedUIDs) != len(firstUIDs) {
+			t.Errorf("repeated window records = %d, want %d", len(repeatedUIDs), len(firstUIDs))
+		} else {
+			for i := range firstUIDs {
+				if repeatedUIDs[i] != firstUIDs[i] {
+					t.Errorf("repeated window record[%d] = %s, want %s", i, repeatedUIDs[i], firstUIDs[i])
+					break
+				}
+			}
+		}
+	})
+
+	t.Run("delete propagates tombstone and snapshot omits it", func(t *testing.T) {
+		env.provisionTenant("del")
+		base := env.dbNow()
+		env.seedOrder("del", "ord_del", 1, "confirmed", `{"n":1}`, base.Add(-10*time.Second))
+		env.seedOrder("del", "ord_keep", 1, "confirmed", `{"n":2}`, base.Add(-10*time.Second))
+		err := postgres.TenantTx(env.ctx, env.pool, "del", func(tx pgx.Tx) error {
+			if _, err := tx.Exec(env.ctx, `DELETE FROM orders WHERE uid = $1`, "ord_del"); err != nil {
+				return err
+			}
+			_, err := tx.Exec(env.ctx, `INSERT INTO tombstones (uid) VALUES ($1)`, "ord_del")
+			return err
+		})
+		if err != nil {
+			t.Fatalf("canonical delete: %v", err)
+		}
+		token := env.token("del", "user_1", time.Now().Add(time.Hour))
+		since := url.Values{"since": {syncpull.FormatTimestamp(base.Add(-30 * time.Second))}}
+		page, _ := decodePull(t, env.request("/sync?"+since.Encode(), token, nil))
+		if records := recordUIDs(page.Records); contains(records, "ord_del") || !contains(records, "ord_keep") {
+			t.Errorf("pull records after delete = %v, want only ord_keep", records)
+		}
+		if tombstones := tombstoneUIDs(page.Tombstones); !contains(tombstones, "ord_del") {
+			t.Errorf("pull tombstones after delete = %v, want ord_del", tombstones)
+		}
+		snapshot, raw := decodeSnapshot(t, env.request("/sync/snapshot", token, nil))
+		if records := recordUIDs(snapshot.Records); len(records) != 1 || records[0] != "ord_keep" {
+			t.Errorf("snapshot records = %v, want only ord_keep", records)
+		}
+		if _, ok := raw["tombstones"]; ok {
+			t.Error("snapshot must not include tombstones")
+		}
+	})
+
 	t.Run("auth and tenant isolation", func(t *testing.T) {
 		for _, slug := range []string{"alpha", "beta", "inactive_t", "drift"} {
 			env.provisionTenant(slug)

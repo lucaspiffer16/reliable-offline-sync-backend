@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
@@ -483,6 +486,11 @@ func TestUploadPipelineIntegration(t *testing.T) {
 	})
 
 	t.Run("confirm validation failures", func(t *testing.T) {
+		var logs bytes.Buffer
+		oldLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(oldLogger)
+
 		// Missing object -> failed asset and no queued job.
 		fileKey, _ := env.authorizeOne("acme", "ord_upload", "missing.png", "image/png", imageData, "")
 		before := env.queueDepth(queue.MediaQueue)
@@ -552,6 +560,10 @@ func TestUploadPipelineIntegration(t *testing.T) {
 		errResp = decodeUploadJSON[uploadErrorResponse](t, rec, http.StatusNotFound)
 		if errResp.Code != "UPLOAD_NOT_FOUND" {
 			t.Errorf("cross-tenant status code = %q", errResp.Code)
+		}
+		if logText := logs.String(); !strings.Contains(logText, `"event":"upload_validation_rejected"`) ||
+			!strings.Contains(logText, `"reason":"OBJECT_NOT_FOUND"`) {
+			t.Errorf("validation rejection audit event missing from logs: %s", logText)
 		}
 	})
 
@@ -637,5 +649,61 @@ func TestUploadPipelineIntegration(t *testing.T) {
 		if statusResp["processing_status"] != uploads.StatusFailed || statusResp["processing_failure_reason"] != uploads.ReasonObjectNotFound {
 			t.Errorf("failed status = %v", statusResp)
 		}
+	})
+
+	t.Run("unconfirmed upload remains untrusted", func(t *testing.T) {
+		fileKey, uploadURL := env.authorizeOne("acme", "ord_upload", "orphan.png", "image/png", imageData, imageChecksum)
+		if code := env.putObject(uploadURL, "image/png", imageData); code < 200 || code >= 300 {
+			t.Fatalf("PUT orphan object status = %d", code)
+		}
+		before := env.queueDepth(queue.MediaQueue)
+		row := env.asset("acme", fileKey)
+		if row.status != uploads.StatusAuthorized || row.confirmedAt != nil || row.queuedAt != nil {
+			t.Errorf("unconfirmed asset row = %+v, want authorized without confirm/queue", row)
+		}
+		statusRec := env.get("/uploads/status?record_uid=ord_upload&file_key="+fileKey, "acme")
+		statusResp := decodeUploadJSON[map[string]any](t, statusRec, http.StatusOK)
+		if statusResp["processing_status"] != uploads.StatusAuthorized {
+			t.Errorf("unconfirmed status = %v, want authorized", statusResp)
+		}
+		if _, exists := statusResp["processing_failure_reason"]; exists {
+			t.Errorf("unconfirmed asset has failure reason: %v", statusResp)
+		}
+		if derived, ok := statusResp["derived_keys"].(map[string]any); !ok || len(derived) != 0 {
+			t.Errorf("unconfirmed derived_keys = %#v, want empty", statusResp["derived_keys"])
+		}
+		if after := env.queueDepth(queue.MediaQueue); after != before {
+			t.Errorf("queue depth changed for unconfirmed upload: %d -> %d", before, after)
+		}
+		derivedKey, err := media.DerivedThumbnailKey(fileKey)
+		if err != nil {
+			t.Fatalf("DerivedThumbnailKey: %v", err)
+		}
+		if _, err := env.store.Get(env.ctx, derivedKey); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("unconfirmed upload has derived object err=%v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("expired bearer rejected and fresh token succeeds", func(t *testing.T) {
+		body := `{"record_uid":"ord_upload","files":[{"name":"auth.png","content_type":"image/png","size_bytes":10}]}`
+		expiredToken, err := auth.Sign(env.secret, auth.Claims{
+			Subject: "user_1",
+			Tenant:  "acme",
+			Expiry:  time.Now().Add(-time.Hour).Unix(),
+		})
+		if err != nil {
+			t.Fatalf("sign expired token: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/uploads/authorize", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+expiredToken)
+		rec := httptest.NewRecorder()
+		env.handler.ServeHTTP(rec, req)
+		errResp := decodeUploadJSON[uploadErrorResponse](t, rec, http.StatusUnauthorized)
+		if errResp.Code != "UNAUTHENTICATED" {
+			t.Errorf("expired token code = %q, want UNAUTHENTICATED", errResp.Code)
+		}
+		rec = env.post("/uploads/authorize", "acme", body, true)
+		decodeUploadJSON[uploadAuthorizeResponse](t, rec, http.StatusCreated)
 	})
 }
