@@ -11,12 +11,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/config"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/logging"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/redis"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
 )
 
 func main() {
@@ -60,8 +63,19 @@ func run() error {
 		SecretKey: cfg.S3SecretKey,
 	})
 
-	handler := httpapi.NewHandler(func(ctx context.Context) error {
-		return postgres.Ping(ctx, pool)
+	expectedVersion, err := provision.LatestVersion()
+	if err != nil {
+		return err
+	}
+	secret := []byte(cfg.AuthHMACSecret)
+	tenantResolver := postgres.NewTenantResolver(pool, expectedVersion)
+	handler := httpapi.NewHandler(httpapi.Deps{
+		Ping: func(ctx context.Context) error {
+			return postgres.Ping(ctx, pool)
+		},
+		Verifier:      auth.NewVerifier(secret),
+		ResolveTenant: tenantResolver.Resolve,
+		Puller:        syncpull.NewService(pool, secret),
 	})
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

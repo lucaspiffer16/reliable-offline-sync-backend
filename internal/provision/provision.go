@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,6 +33,40 @@ const controlTableDDL = `CREATE TABLE IF NOT EXISTS public.tenants (
 type Provisioner struct {
 	pool       *pgxpool.Pool
 	migrations fs.FS
+}
+
+var latestVersion = sync.OnceValues(func() (int64, error) {
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	var maxVersion int64
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			continue
+		}
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse migration version %q: %w", entry.Name(), err)
+		}
+		if version > maxVersion {
+			maxVersion = version
+		}
+	}
+	if maxVersion == 0 {
+		return 0, errors.New("no embedded migrations found")
+	}
+	return maxVersion, nil
+})
+
+// LatestVersion returns the highest embedded migration version expected in
+// each provisioned tenant schema.
+func LatestVersion() (int64, error) {
+	return latestVersion()
 }
 
 // New creates a Provisioner using the embedded tenant migrations.
