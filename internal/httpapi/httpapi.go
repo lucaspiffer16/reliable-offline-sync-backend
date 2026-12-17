@@ -45,6 +45,7 @@ type Deps struct {
 	ResolveTenant TenantResolver
 	Puller        Puller
 	Pusher        Pusher
+	Uploader      Uploader
 }
 
 // NewHandler builds the API router.
@@ -58,6 +59,9 @@ func NewHandler(deps Deps) http.Handler {
 		r.Get("/sync/snapshot", snapshotHandler(deps.Puller))
 		r.Post("/sync/batches/register", registerHandler(deps.Pusher))
 		r.Post("/sync/batches/commit", commitHandler(deps.Pusher))
+		r.Post("/uploads/authorize", authorizeUploadHandler(deps.Uploader))
+		r.Post("/uploads/confirm", confirmUploadHandler(deps.Uploader))
+		r.Get("/uploads/status", uploadStatusHandler(deps.Uploader))
 	})
 	return r
 }

@@ -120,3 +120,83 @@ func StartRedis(t *testing.T) *RedisContainer {
 		container: container,
 	}
 }
+
+// StartRabbitMQ starts a rabbitmq:4.4-management-alpine container and returns
+// its AMQP URL. Integration tests require Docker.
+func StartRabbitMQ(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        "rabbitmq:4.4-management-alpine",
+			ExposedPorts: []string{"5672/tcp"},
+			Env: map[string]string{
+				"RABBITMQ_DEFAULT_USER": "offline_sync",
+				"RABBITMQ_DEFAULT_PASS": "offline_sync",
+			},
+			WaitingFor: wait.ForLog("Server startup complete").WithStartupTimeout(90 * time.Second),
+		},
+		Started: true,
+	})
+	if err != nil {
+		t.Fatalf("start rabbitmq container (Docker daemon required): %v", err)
+	}
+	t.Cleanup(func() {
+		if err := container.Terminate(context.Background()); err != nil {
+			t.Logf("terminate rabbitmq container: %v", err)
+		}
+	})
+
+	host, err := container.Host(ctx)
+	if err != nil {
+		t.Fatalf("rabbitmq container host: %v", err)
+	}
+	port, err := container.MappedPort(ctx, "5672/tcp")
+	if err != nil {
+		t.Fatalf("rabbitmq container port: %v", err)
+	}
+	return fmt.Sprintf("amqp://offline_sync:offline_sync@%s/", net.JoinHostPort(host, port.Port()))
+}
+
+// StartVersityGW starts a versity/versitygw:v1.12.0 container with a posix
+// backend and returns its S3 endpoint URL plus credentials.
+func StartVersityGW(t *testing.T) (endpoint, accessKey, secretKey string) {
+	t.Helper()
+	ctx := context.Background()
+
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        "versity/versitygw:v1.12.0",
+			ExposedPorts: []string{"7070/tcp"},
+			Env: map[string]string{
+				"ROOT_ACCESS_KEY": "offline_sync",
+				"ROOT_SECRET_KEY": "offline_sync_secret",
+				"VGW_PORT":        ":7070",
+				"VGW_HEALTH":      "/health",
+				"VGW_BACKEND":     "posix",
+				"VGW_BACKEND_ARG": "/tmp",
+			},
+			WaitingFor: wait.ForHTTP("/health").WithPort("7070/tcp").WithStartupTimeout(60 * time.Second),
+		},
+		Started: true,
+	})
+	if err != nil {
+		t.Fatalf("start versitygw container (Docker daemon required): %v", err)
+	}
+	t.Cleanup(func() {
+		if err := container.Terminate(context.Background()); err != nil {
+			t.Logf("terminate versitygw container: %v", err)
+		}
+	})
+
+	host, err := container.Host(ctx)
+	if err != nil {
+		t.Fatalf("versitygw container host: %v", err)
+	}
+	port, err := container.MappedPort(ctx, "7070/tcp")
+	if err != nil {
+		t.Fatalf("versitygw container port: %v", err)
+	}
+	return "http://" + net.JoinHostPort(host, port.Port()), "offline_sync", "offline_sync_secret"
+}

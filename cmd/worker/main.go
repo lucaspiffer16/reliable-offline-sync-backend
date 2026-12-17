@@ -10,9 +10,9 @@ import (
 
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/config"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/logging"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/redis"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
 )
 
@@ -23,8 +23,6 @@ func main() {
 	}
 }
 
-// run wires the worker dependencies. The media consumer loop is implemented in
-// a later sub-issue; this scaffold only proves the entrypoint and client wiring.
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -45,27 +43,28 @@ func run() error {
 	}
 	defer pool.Close()
 
-	redisClient, err := redis.NewClient(cfg.RedisURL)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = redisClient.Close() }()
-
 	conn, err := queue.Dial(cfg.RabbitMQURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
 
-	_ = storage.NewS3Client(storage.Config{
+	publisher, err := queue.NewPublisher(conn)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = publisher.Close() }()
+
+	s3Client := storage.NewS3Client(storage.Config{
 		Endpoint:  cfg.S3Endpoint,
 		Region:    cfg.S3Region,
 		AccessKey: cfg.S3AccessKey,
 		SecretKey: cfg.S3SecretKey,
 	})
+	objectStore := storage.NewStore(s3Client, cfg.S3Bucket)
 
-	logger.Info("worker scaffold ready; media consumer not implemented yet",
-		"queue", queue.MediaQueue, "dlq", queue.MediaDLQ)
-	<-ctx.Done()
-	return nil
+	worker := media.NewWorker(pool, objectStore, publisher, media.DefaultConfig())
+	logger.Info("media worker consuming",
+		"queue", queue.MediaQueue, "retry_queue", queue.MediaRetryQueue, "dlq", queue.MediaDLQ)
+	return worker.Run(ctx, conn)
 }

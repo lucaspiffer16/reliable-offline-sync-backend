@@ -17,10 +17,12 @@ import (
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/logging"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/redis"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/uploads"
 )
 
 func main() {
@@ -56,13 +58,34 @@ func run() error {
 	}
 	defer func() { _ = redisClient.Close() }()
 
-	// S3 client is wired here for upload handlers added in later sub-issues.
-	_ = storage.NewS3Client(storage.Config{
+	s3Client := storage.NewS3Client(storage.Config{
 		Endpoint:  cfg.S3Endpoint,
 		Region:    cfg.S3Region,
 		AccessKey: cfg.S3AccessKey,
 		SecretKey: cfg.S3SecretKey,
 	})
+	objectStore := storage.NewStore(s3Client, cfg.S3Bucket)
+	{
+		ensureCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := objectStore.EnsureBucket(ensureCtx); err != nil {
+			logger.Warn("object storage bucket not ready; uploads may fail until it exists", "bucket", cfg.S3Bucket, "error", err)
+		}
+		cancel()
+	}
+
+	var mediaPublisher uploads.Publisher
+	if conn, err := queue.Dial(cfg.RabbitMQURL); err != nil {
+		logger.Warn("rabbitmq unavailable; upload confirmation will return 503", "error", err)
+	} else {
+		defer func() { _ = conn.Close() }()
+		pub, err := queue.NewPublisher(conn)
+		if err != nil {
+			logger.Warn("rabbitmq publisher unavailable; upload confirmation will return 503", "error", err)
+		} else {
+			defer func() { _ = pub.Close() }()
+			mediaPublisher = pub
+		}
+	}
 
 	expectedVersion, err := provision.LatestVersion()
 	if err != nil {
@@ -78,6 +101,7 @@ func run() error {
 		ResolveTenant: tenantResolver.Resolve,
 		Puller:        syncpull.NewService(pool, secret),
 		Pusher:        syncpush.NewService(pool, redisClient),
+		Uploader:      uploads.NewService(pool, objectStore, mediaPublisher, redisClient),
 	})
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
