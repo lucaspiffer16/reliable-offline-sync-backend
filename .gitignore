@@ -1,0 +1,4 @@
+.obsidian/
+.env
+bin/
+coverage.out
