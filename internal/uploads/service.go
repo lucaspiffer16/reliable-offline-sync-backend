@@ -19,6 +19,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
 )
@@ -34,6 +35,7 @@ type Service struct {
 	store     storage.ObjectStore
 	publisher Publisher
 	markers   *markerStore
+	metrics   *metrics.Metrics
 }
 
 // NewService creates an upload service. A nil Redis client disables markers;
@@ -48,10 +50,27 @@ func NewService(pool *pgxpool.Pool, store storage.ObjectStore, publisher Publish
 	}
 }
 
+// SetMetrics attaches observability recorders to the service. A nil recorder
+// disables metric updates.
+func (s *Service) SetMetrics(m *metrics.Metrics) {
+	s.metrics = m
+}
+
 // Authorize validates the target record and requested files, inserts
 // authorized media_assets rows, and returns single-key presigned PUT URLs.
-func (s *Service) Authorize(ctx context.Context, tenantID string, req AuthorizeRequest) (AuthorizeResponse, error) {
-	var resp AuthorizeResponse
+func (s *Service) Authorize(ctx context.Context, tenantID string, req AuthorizeRequest) (resp AuthorizeResponse, retErr error) {
+	defer func() {
+		if s.metrics == nil {
+			return
+		}
+		var validation *ValidationError
+		switch {
+		case retErr == nil:
+			s.metrics.RecordUploadValidationPassed()
+		case errors.As(retErr, &validation):
+			s.metrics.RecordUploadValidationFailed(validation.Reason)
+		}
+	}()
 	err := postgres.TenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
 		var exists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE uid = $1)`, req.RecordUID).Scan(&exists); err != nil {
@@ -299,6 +318,7 @@ func (s *Service) Confirm(ctx context.Context, tenantID string, req ConfirmReque
 	}
 
 	if validationFailure != "" {
+		s.metrics.RecordUploadValidationFailed(validationFailure)
 		slog.Warn("audit event",
 			"event", "upload_validation_rejected",
 			"tenant", tenantID,
@@ -307,6 +327,7 @@ func (s *Service) Confirm(ctx context.Context, tenantID string, req ConfirmReque
 			"reason", validationFailure)
 		return ConfirmResponse{}, &ValidationError{Reason: validationFailure, FileKey: req.FileKey}
 	}
+	s.metrics.RecordUploadValidationPassed()
 
 	if publishNeeded {
 		if s.publisher == nil {

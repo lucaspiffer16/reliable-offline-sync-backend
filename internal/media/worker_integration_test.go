@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
@@ -35,12 +38,13 @@ import (
 const workerBucket = "offline-sync"
 
 type workerEnv struct {
-	t     *testing.T
-	ctx   context.Context
-	pool  *pgxpool.Pool
-	conn  *amqp.Connection
-	pub   *queue.Publisher
-	store *storage.Store
+	t       *testing.T
+	ctx     context.Context
+	pool    *pgxpool.Pool
+	conn    *amqp.Connection
+	pub     *queue.Publisher
+	store   *storage.Store
+	metrics *metrics.Metrics
 }
 
 func newWorkerEnv(t *testing.T) *workerEnv {
@@ -80,12 +84,13 @@ func newWorkerEnv(t *testing.T) *workerEnv {
 			t.Fatalf("ProvisionTenant(%q): %v", slug, err)
 		}
 	}
-	return &workerEnv{t: t, ctx: ctx, pool: pool, conn: conn, pub: pub, store: store}
+	return &workerEnv{t: t, ctx: ctx, pool: pool, conn: conn, pub: pub, store: store, metrics: metrics.New()}
 }
 
 func (e *workerEnv) startWorker(cfg media.Config) context.CancelFunc {
 	e.t.Helper()
 	worker := media.NewWorker(e.pool, e.store, e.pub, cfg)
+	worker.SetMetrics(e.metrics)
 	ctx, cancel := context.WithCancel(e.ctx)
 	errCh := make(chan error, 1)
 	go func() {
@@ -228,9 +233,10 @@ func workerTestPNG(t *testing.T, width, height int) []byte {
 func TestMediaWorkerIntegration(t *testing.T) {
 	env := newWorkerEnv(t)
 	cfg := media.Config{
-		MaxAttempts: 3,
-		RetryDelays: []time.Duration{time.Second, 800 * time.Millisecond},
-		Jitter:      0,
+		MaxAttempts:     3,
+		RetryDelays:     []time.Duration{time.Second, 800 * time.Millisecond},
+		Jitter:          0,
+		MetricsInterval: 25 * time.Millisecond,
 	}
 	env.startWorker(cfg)
 
@@ -419,6 +425,82 @@ func TestMediaWorkerIntegration(t *testing.T) {
 			t.Errorf("poison job entered retry queue")
 		}
 	})
+
+	t.Run("metrics expose job outcomes and queue age/depth", func(t *testing.T) {
+		queuedKey := "tenant_acme/orders/ord_metrics/original/01METRIC/photo.png"
+		env.insertAsset("acme", "ord_metrics", queuedKey, "image/png", 100)
+		if err := postgres.TenantTx(env.ctx, env.pool, "acme", func(tx pgx.Tx) error {
+			_, err := tx.Exec(env.ctx, `
+				UPDATE media_assets
+				SET queued_at = now() - interval '5 minutes'
+				WHERE file_key = $1`, queuedKey)
+			return err
+		}); err != nil {
+			t.Fatalf("age queued asset: %v", err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		var body string
+		for time.Now().Before(deadline) {
+			body = scrapeWorkerMetricsBody(t, env.metrics)
+			if age, ok := workerMetricValue(body, `media_queue_age_seconds{queue="media.process"}`); ok && age >= 299 {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		for _, want := range []string{
+			`media_jobs_total{outcome="ready"} 2`,
+			`media_jobs_total{outcome="noop"} 1`,
+			`media_jobs_total{outcome="retry"} 3`,
+			`media_jobs_total{outcome="dlq"} 2`,
+			`media_dlq_placements_total{reason="RETRY_EXHAUSTED"} 1`,
+			`media_dlq_placements_total{reason="IMAGE_DECODE_FAILED"} 1`,
+			`media_retries_total{cause="OBJECT_NOT_FOUND"} 2`,
+			`media_retries_total{cause="POSTGRES_UNAVAILABLE"} 1`,
+			`media_queue_depth{queue="media.process"}`,
+			`media_queue_depth{queue="media.process.retry"}`,
+			`media_queue_depth{queue="media.process.dlq"}`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("metrics missing %q\n%s", want, body)
+			}
+		}
+		age, ok := workerMetricValue(body, `media_queue_age_seconds{queue="media.process"}`)
+		if !ok || age < 299 {
+			t.Errorf("queue age = %v (found=%v), want ~300s\n%s", age, ok, body)
+		}
+		if count, ok := workerMetricValue(body, "media_job_duration_seconds_count"); !ok || count < 8 {
+			t.Errorf("media job duration count = %v (found=%v), want >= 8", count, ok)
+		}
+	})
+}
+
+func scrapeWorkerMetricsBody(t *testing.T, m *metrics.Metrics) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics scrape status = %d, want 200", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+func workerMetricValue(body, sample string) (float64, bool) {
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, sample+" ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return 0, false
+		}
+		value, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			return 0, false
+		}
+		return value, true
+	}
+	return 0, false
 }
 
 // Reconnect storm: with the worker stopped, jobs accumulate while API endpoints

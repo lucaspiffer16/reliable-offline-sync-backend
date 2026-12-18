@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/tenant"
@@ -46,16 +47,20 @@ type Deps struct {
 	Puller        Puller
 	Pusher        Pusher
 	Uploader      Uploader
+	Metrics       *metrics.Metrics
 }
 
 // NewHandler builds the API router.
 func NewHandler(deps Deps) http.Handler {
 	r := chi.NewRouter()
+	if deps.Metrics != nil {
+		r.Use(metricsMiddleware(deps.Metrics))
+	}
 	r.Use(middleware.Recoverer)
-	r.Get("/healthz", healthHandler(deps.Ping))
+	r.Get("/healthz", healthHandler(deps.Ping, deps.Metrics))
 	r.Group(func(r chi.Router) {
 		r.Use(authenticate(deps.Verifier, deps.ResolveTenant))
-		r.Get("/sync", pullHandler(deps.Puller))
+		r.Get("/sync", pullHandler(deps.Puller, deps.Metrics))
 		r.Get("/sync/snapshot", snapshotHandler(deps.Puller))
 		r.Post("/sync/batches/register", registerHandler(deps.Pusher))
 		r.Post("/sync/batches/commit", commitHandler(deps.Pusher))
@@ -109,7 +114,7 @@ func bearerToken(header http.Header) (string, bool) {
 	return fields[1], true
 }
 
-func pullHandler(puller Puller) http.HandlerFunc {
+func pullHandler(puller Puller, m *metrics.Metrics) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := auth.ClaimsFromContext(r.Context())
 		if !ok {
@@ -118,11 +123,19 @@ func pullHandler(puller Puller) http.HandlerFunc {
 		}
 		query, err := syncpull.ParsePullQuery(r.URL.Query())
 		if err != nil {
+			var resync *syncpull.ResyncRequiredError
+			if errors.As(err, &resync) {
+				m.RecordResyncRequired()
+			}
 			writeSyncError(w, err)
 			return
 		}
 		page, err := puller.Pull(r.Context(), claims.Subject, claims.Tenant, query)
 		if err != nil {
+			var resync *syncpull.ResyncRequiredError
+			if errors.As(err, &resync) {
+				m.RecordResyncRequired()
+			}
 			writeSyncError(w, err)
 			return
 		}
@@ -406,15 +419,17 @@ func writeSyncError(w http.ResponseWriter, err error) {
 	}
 }
 
-func healthHandler(ping Pinger) http.HandlerFunc {
+func healthHandler(ping Pinger, m *metrics.Metrics) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 
 		if err := ping(ctx); err != nil {
+			m.RecordHealthCheck(false)
 			writeErrorCode(w, http.StatusServiceUnavailable, "DEPENDENCY_UNAVAILABLE")
 			return
 		}
+		m.RecordHealthCheck(true)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }

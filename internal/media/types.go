@@ -57,20 +57,23 @@ type DLQEnvelope struct {
 	Reason    string `json:"reason"`
 }
 
-// Config controls the worker retry budget and backoff schedule.
+// Config controls the worker retry budget, backoff schedule, and metrics
+// sampling interval.
 type Config struct {
-	MaxAttempts int
-	RetryDelays []time.Duration
-	Jitter      float64
+	MaxAttempts     int
+	RetryDelays     []time.Duration
+	Jitter          float64
+	MetricsInterval time.Duration
 }
 
 // DefaultConfig returns the slice defaults: 5 attempts with 1s, 5s, 30s, 2m
-// delays and +/-20% jitter.
+// delays, +/-20% jitter, and 10s queue metric sampling.
 func DefaultConfig() Config {
 	return Config{
-		MaxAttempts: 5,
-		RetryDelays: []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute},
-		Jitter:      0.2,
+		MaxAttempts:     5,
+		RetryDelays:     []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute},
+		Jitter:          0.2,
+		MetricsInterval: 10 * time.Second,
 	}
 }
 
@@ -86,6 +89,9 @@ func (c Config) normalized() Config {
 	}
 	if c.Jitter > 1 {
 		c.Jitter = 1
+	}
+	if c.MetricsInterval <= 0 {
+		c.MetricsInterval = DefaultConfig().MetricsInterval
 	}
 	return c
 }

@@ -1,0 +1,133 @@
+# Prometheus alert rules for the accepted two-tier baseline (ADR 0014).
+# Metrics are exposed by:
+#   API:    http://127.0.0.1:9090/metrics  (METRICS_ADDR overrides)
+#   Worker: http://127.0.0.1:9091/metrics  (METRICS_ADDR overrides)
+# Critical alerts page; warning alerts notify without paging.
+
+groups:
+  - name: offline-sync-baseline
+    rules:
+      - alert: SyncFreshnessP95Warning
+        expr: 'histogram_quantile(0.95, sum(rate(sync_request_duration_seconds_bucket{outcome="success"}[5m])) by (le)) > 7'
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sync freshness p95 above 7s"
+          description: "Successful sync request latency p95 is above the 7s warning threshold."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: SyncFreshnessP95Critical
+        expr: 'histogram_quantile(0.95, sum(rate(sync_request_duration_seconds_bucket{outcome="success"}[5m])) by (le)) > 10'
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sync freshness p95 above 10s for 5m"
+          description: "Successful sync request latency p95 breached the 10s paging threshold."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: MediaQueueAgeWarning
+        expr: 'media_queue_age_seconds{queue="media.process"} > 300'
+        labels:
+          severity: warning
+        annotations:
+          summary: "Media queue age above 5m"
+          description: "The oldest media asset awaiting processing is older than 5 minutes."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: MediaQueueAgeCritical
+        expr: 'media_queue_age_seconds{queue="media.process"} > 900'
+        labels:
+          severity: critical
+        annotations:
+          summary: "Media queue age above 15m"
+          description: "The oldest media asset awaiting processing is older than 15 minutes."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: MediaDLQGrowthCritical
+        expr: 'sum(increase(media_dlq_placements_total[5m])) > 0 or max_over_time(media_queue_depth{queue="media.process.dlq"}[5m]) > 0'
+        labels:
+          severity: critical
+        annotations:
+          summary: "Media DLQ received or holds failed jobs within 5m"
+          description: "A media job was placed on or observed in media.process.dlq within the last 5 minutes."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: SyncPGCommitFailureRateCritical
+        expr: 'sum(rate(sync_pg_commit_failures_total[5m])) / sum(rate(sync_pg_commit_attempts_total[5m])) > 0.01'
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL sync commit failure rate above 1% for 5m"
+          description: "Push commit transactions are failing at PostgreSQL above the 1% paging threshold."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: SyncReconciliationDriftWarning
+        expr: '(sync_reconciliation_drift_ratio > 0.001) or (sync_reconciliation_drift_markers > 100)'
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis reconciliation drift above warning threshold for 15m"
+          description: "Latest reconciliation found >0.1% missing markers or >100 missing markers."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: SyncReconciliationDriftCritical
+        expr: '(sync_reconciliation_drift_ratio > 0.001) or (sync_reconciliation_drift_markers > 100)'
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis reconciliation drift above threshold for 30m"
+          description: "Reconciliation drift condition persisted for 30 minutes; page the on-call operator."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: SyncConflictRateWarning
+        expr: >-
+          (
+            sum(rate(sync_commit_requests_total{outcome="conflict"}[15m]))
+            /
+            sum(rate(sync_commit_requests_total[15m]))
+          )
+          >
+          2 * (
+            sum(rate(sync_commit_requests_total{outcome="conflict"}[7d] offset 7d))
+            /
+            sum(rate(sync_commit_requests_total[7d] offset 7d))
+          )
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sync conflict rate above 2x 7-day baseline for 15m"
+          description: "Conflict commit rate is more than twice the preceding 7-day baseline."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: UploadValidationFailureRateWarning
+        expr: >-
+          sum(rate(upload_validation_failed_total[10m]))
+          /
+          (
+            sum(rate(upload_validation_failed_total[10m]))
+            +
+            sum(rate(upload_validation_passed_total[10m]))
+          )
+          > 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Upload validation failure rate above 10% for 10m"
+          description: "Upload authorize/confirm validation rejections exceeded 10% of validation decisions."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"
+
+      - alert: APIServer5xxRateCritical
+        expr: 'sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.01'
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx rate above 1% for 5m"
+          description: "API responses with 5xx status exceeded 1% of requests for 5 minutes."
+          runbook: "docs/architecture/15-runbooks-and-incident-playbooks.md"

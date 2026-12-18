@@ -280,29 +280,40 @@ func (m *markerStore) writeSyncedMarkers(ctx context.Context, tenantID string, u
 	return err
 }
 
-func (m *markerStore) ensureSyncedMarkers(ctx context.Context, tenantID string, uids []string) error {
+func (m *markerStore) ensureSyncedMarkers(ctx context.Context, tenantID string, uids []string) (int, error) {
 	if len(uids) == 0 {
-		return nil
+		return 0, nil
 	}
-	_, err := m.client.Pipelined(ctx, func(pipe goredis.Pipeliner) error {
+	cmds, err := m.client.Pipelined(ctx, func(pipe goredis.Pipeliner) error {
 		for _, uid := range uids {
 			pipe.SetNX(ctx, syncedKey(tenantID, uid), "1", SyncedMarkerTTL)
 		}
 		return nil
 	})
-	return err
+	if err != nil {
+		return 0, err
+	}
+	missing := 0
+	for _, cmd := range cmds {
+		if setCmd, ok := cmd.(*goredis.BoolCmd); ok && setCmd.Val() {
+			missing++
+		}
+	}
+	return missing, nil
 }
 
-func (m *markerStore) ensureCommitMarker(ctx context.Context, tenantID, requestID, payloadHash string, committed []string, expiresAt time.Time, ttl time.Duration) error {
+func (m *markerStore) ensureCommitMarker(ctx context.Context, tenantID, requestID, payloadHash string, committed []string, expiresAt time.Time, ttl time.Duration) (bool, error) {
 	if ttl < time.Second {
-		return nil
+		return false, nil
 	}
 	result, err := json.Marshal(commitStored{CommittedUIDs: nonNilStrings(committed)})
 	if err != nil {
-		return err
+		return false, err
 	}
 	key := reqKey(tenantID, requestID)
-	return m.retryWatch(ctx, key, func(tx *goredis.Tx) error {
+	inserted := false
+	err = m.retryWatch(ctx, key, func(tx *goredis.Tx) error {
+		inserted = false
 		doc, err := readDoc(ctx, tx, key)
 		if err != nil {
 			return err
@@ -324,8 +335,15 @@ func (m *markerStore) ensureCommitMarker(ctx context.Context, tenantID, requestI
 			pipe.Set(ctx, key, encoded, ttl)
 			return nil
 		})
+		if err == nil {
+			inserted = true
+		}
 		return err
 	})
+	if err != nil {
+		return false, err
+	}
+	return inserted, nil
 }
 
 func nonNilStrings(values []string) []string {

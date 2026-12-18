@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 )
 
 type fakePublisher struct {
@@ -71,5 +76,60 @@ func TestHandleMessageDLQEmitsAuditEvent(t *testing.T) {
 	if !strings.Contains(text, `"event":"dlq_placed"`) ||
 		!strings.Contains(text, `"reason":"MALFORMED_JOB"`) {
 		t.Errorf("DLQ audit event missing from logs: %s", text)
+	}
+}
+
+type failingPublisher struct{}
+
+func (failingPublisher) PublishRetry(context.Context, []byte, time.Duration) error {
+	return errors.New("retry publish failed")
+}
+
+func (failingPublisher) PublishDLQ(context.Context, []byte) error {
+	return errors.New("dlq publish failed")
+}
+
+func scrapeWorkerMetrics(t *testing.T, m *metrics.Metrics) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics scrape status = %d, want 200", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+func TestHandleMessageRecordsDLQMetrics(t *testing.T) {
+	m := metrics.New()
+	worker := NewWorker(nil, nil, &fakePublisher{}, DefaultConfig())
+	worker.SetMetrics(m)
+	if err := worker.HandleMessage(context.Background(), []byte("not-json")); err != nil {
+		t.Fatalf("HandleMessage: %v", err)
+	}
+	body := scrapeWorkerMetrics(t, m)
+	for _, want := range []string{
+		`media_jobs_total{outcome="dlq"} 1`,
+		`media_dlq_placements_total{reason="MALFORMED_JOB"} 1`,
+		`media_job_duration_seconds_count 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q\n%s", want, body)
+		}
+	}
+}
+
+func TestHandleMessageRecordsErrorMetricWhenDLQPublishFails(t *testing.T) {
+	m := metrics.New()
+	worker := NewWorker(nil, nil, failingPublisher{}, DefaultConfig())
+	worker.SetMetrics(m)
+	if err := worker.HandleMessage(context.Background(), []byte("not-json")); err == nil {
+		t.Fatal("HandleMessage error = nil, want DLQ publish error")
+	}
+	body := scrapeWorkerMetrics(t, m)
+	if !strings.Contains(body, `media_jobs_total{outcome="error"} 1`) {
+		t.Errorf("error outcome missing\n%s", body)
+	}
+	if strings.Contains(body, `media_dlq_placements_total{reason="MALFORMED_JOB"} 1`) {
+		t.Errorf("dlq placement recorded despite publish failure\n%s", body)
 	}
 }

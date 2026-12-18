@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 )
 
@@ -20,12 +21,19 @@ import (
 type Service struct {
 	pool    *pgxpool.Pool
 	markers *markerStore
+	metrics *metrics.Metrics
 }
 
 // NewService creates a push sync service. A nil Redis client disables Redis
 // markers and uses PostgreSQL fallback behavior for every request.
 func NewService(pool *pgxpool.Pool, client *goredis.Client) *Service {
 	return &Service{pool: pool, markers: newMarkerStore(client)}
+}
+
+// SetMetrics attaches observability recorders to the service. A nil recorder
+// disables metric updates.
+func (s *Service) SetMetrics(m *metrics.Metrics) {
+	s.metrics = m
 }
 
 type registerStored struct {
@@ -177,7 +185,20 @@ type commitTxOutcome struct {
 }
 
 // Commit executes phase 2 atomic payload commit with optimistic version checks.
-func (s *Service) Commit(ctx context.Context, tenantID string, req CommitRequest, fingerprint string) (CommitResponse, error) {
+func (s *Service) Commit(ctx context.Context, tenantID string, req CommitRequest, fingerprint string) (resp CommitResponse, retErr error) {
+	defer func() {
+		if s.metrics == nil {
+			return
+		}
+		s.metrics.RecordCommitOutcome(classifyCommitOutcome(resp, retErr))
+		var conflictErr *ConflictError
+		if errors.As(retErr, &conflictErr) {
+			for _, conflict := range conflictErr.Conflicts {
+				s.metrics.RecordConflict(conflict.Reason)
+			}
+		}
+	}()
+
 	redisOK := s.markers != nil
 	var acquired bool
 	if redisOK {
@@ -205,8 +226,12 @@ func (s *Service) Commit(ctx context.Context, tenantID string, req CommitRequest
 		}
 	}
 
+	s.metrics.RecordPGCommitAttempt()
 	out, err := s.commitTx(ctx, tenantID, req, fingerprint, redisOK && s.markers != nil)
 	if err != nil {
+		if isPGCommitFailure(err) {
+			s.metrics.RecordPGCommitFailure()
+		}
 		if acquired && s.markers != nil {
 			_ = s.markers.release(ctx, tenantID, req.RequestID, opCommit, fingerprint)
 		}
@@ -462,6 +487,32 @@ func replayResponse(requestID string, committed []string) CommitResponse {
 	}
 }
 
+func classifyCommitOutcome(resp CommitResponse, err error) string {
+	if err == nil {
+		if resp.Status == CommitStatusReplayed {
+			return "replayed"
+		}
+		return "committed"
+	}
+	var conflictErr *ConflictError
+	var notRegistered *UidNotRegisteredError
+	switch {
+	case errors.As(err, &conflictErr):
+		return "conflict"
+	case errors.As(err, &notRegistered),
+		errors.Is(err, ErrIdempotencyKeyReused),
+		errors.Is(err, ErrRequestInProgress),
+		errors.Is(err, ErrInvalidRequest):
+		return "rejected"
+	default:
+		return "error"
+	}
+}
+
+func isPGCommitFailure(err error) bool {
+	return err != nil && classifyCommitOutcome(CommitResponse{}, err) == "error"
+}
+
 type orderState struct {
 	version       int64
 	status        string
@@ -617,16 +668,27 @@ func (s *Service) ReconcileTenant(ctx context.Context, tenantID string) error {
 		return nil
 	})
 	if err != nil {
+		s.metrics.RecordReconciliationError()
 		return fmt.Errorf("reconcile tenant %q: %w", tenantID, err)
 	}
+	missing := 0
 	for _, item := range requests {
 		expiresAt := item.createdAt.Add(RequestMarkerTTL)
-		if err := s.markers.ensureCommitMarker(ctx, tenantID, item.requestID, item.hash, item.committed, expiresAt, expiresAt.Sub(dbNow)); err != nil {
+		inserted, err := s.markers.ensureCommitMarker(ctx, tenantID, item.requestID, item.hash, item.committed, expiresAt, expiresAt.Sub(dbNow))
+		if err != nil {
+			s.metrics.RecordReconciliationError()
 			return fmt.Errorf("rebuild request marker %q: %w", item.requestID, err)
 		}
+		if inserted {
+			missing++
+		}
 	}
-	if err := s.markers.ensureSyncedMarkers(ctx, tenantID, orderUIDs); err != nil {
+	missingSynced, err := s.markers.ensureSyncedMarkers(ctx, tenantID, orderUIDs)
+	if err != nil {
+		s.metrics.RecordReconciliationError()
 		return fmt.Errorf("rebuild synced markers: %w", err)
 	}
+	missing += missingSynced
+	s.metrics.RecordReconciliation(missing, len(requests)+len(orderUIDs))
 	return nil
 }

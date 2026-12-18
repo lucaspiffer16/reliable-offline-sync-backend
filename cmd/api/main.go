@@ -15,6 +15,7 @@ import (
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/config"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/logging"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
@@ -93,6 +94,11 @@ func run() error {
 	}
 	secret := []byte(cfg.AuthHMACSecret)
 	tenantResolver := postgres.NewTenantResolver(pool, expectedVersion)
+	metricsRecorder := metrics.New()
+	pushService := syncpush.NewService(pool, redisClient)
+	pushService.SetMetrics(metricsRecorder)
+	uploadService := uploads.NewService(pool, objectStore, mediaPublisher, redisClient)
+	uploadService.SetMetrics(metricsRecorder)
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Ping: func(ctx context.Context) error {
 			return postgres.Ping(ctx, pool)
@@ -100,34 +106,51 @@ func run() error {
 		Verifier:      auth.NewVerifier(secret),
 		ResolveTenant: tenantResolver.Resolve,
 		Puller:        syncpull.NewService(pool, secret),
-		Pusher:        syncpush.NewService(pool, redisClient),
-		Uploader:      uploads.NewService(pool, objectStore, mediaPublisher, redisClient),
+		Pusher:        pushService,
+		Uploader:      uploadService,
+		Metrics:       metricsRecorder,
 	})
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	metricsAddr := config.ResolveMetricsAddr(cfg.MetricsAddr, config.DefaultAPIMetricsAddr)
+	metricsSrv := &http.Server{
+		Addr:              metricsAddr,
+		Handler:           metricsRecorder.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		errCh <- srv.ListenAndServe()
 	}()
+	go func() {
+		errCh <- metricsSrv.ListenAndServe()
+	}()
 	logger.Info("api listening", "addr", cfg.HTTPAddr)
+	logger.Info("metrics listening", "addr", metricsAddr)
 
+	var runErr error
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			runErr = err
 		}
-		return nil
 	case <-ctx.Done():
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+	if err := srv.Shutdown(shutdownCtx); err != nil && runErr == nil {
+		runErr = fmt.Errorf("shutdown: %w", err)
+	}
+	if err := metricsSrv.Shutdown(shutdownCtx); err != nil && runErr == nil {
+		runErr = fmt.Errorf("shutdown metrics: %w", err)
+	}
+	if runErr != nil {
+		return runErr
 	}
 	logger.Info("api stopped")
 	return nil

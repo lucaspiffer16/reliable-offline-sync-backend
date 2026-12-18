@@ -30,6 +30,7 @@ import (
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
@@ -54,6 +55,7 @@ type uploadEnv struct {
 	handler  http.Handler
 	secret   []byte
 	mediaURL string
+	metrics  *metrics.Metrics
 }
 
 func newUploadEnv(t *testing.T) *uploadEnv {
@@ -98,10 +100,12 @@ func newUploadEnv(t *testing.T) *uploadEnv {
 
 	prov := provision.New(pool)
 	secret := []byte("upload-integration-secret")
+	recorder := metrics.New()
 	service := uploads.NewService(pool, store, pub, rdb)
+	service.SetMetrics(recorder)
 	env := &uploadEnv{
 		t: t, ctx: ctx, pool: pool, prov: prov, rdb: rdb, conn: conn,
-		pub: pub, store: store, service: service, secret: secret, mediaURL: endpoint,
+		pub: pub, store: store, service: service, secret: secret, mediaURL: endpoint, metrics: recorder,
 	}
 	env.rebuildHandler()
 	return env
@@ -119,6 +123,7 @@ func (e *uploadEnv) rebuildHandler() {
 		Verifier:      auth.NewVerifier(e.secret),
 		ResolveTenant: resolver.Resolve,
 		Uploader:      e.service,
+		Metrics:       e.metrics,
 	})
 }
 
@@ -705,5 +710,37 @@ func TestUploadPipelineIntegration(t *testing.T) {
 		}
 		rec = env.post("/uploads/authorize", "acme", body, true)
 		decodeUploadJSON[uploadAuthorizeResponse](t, rec, http.StatusCreated)
+	})
+
+	t.Run("metrics record upload validation outcomes", func(t *testing.T) {
+		before := scrapeMetricsBody(t, env.metrics)
+		passedBefore := metricValue(t, before, "upload_validation_passed_total")
+		mimeBefore := metricValue(t, before, `upload_validation_failed_total{reason="MIME_TYPE_NOT_ALLOWED"}`)
+		missingBefore := metricValue(t, before, `upload_validation_failed_total{reason="OBJECT_NOT_FOUND"}`)
+
+		rec := env.authorize("acme", "ord_upload", []map[string]any{{
+			"name": "metrics.gif", "content_type": "image/gif", "size_bytes": 10,
+		}})
+		errResp := decodeUploadJSON[uploadErrorResponse](t, rec, http.StatusUnprocessableEntity)
+		if errResp.Reason != uploads.ReasonMIMETypeNotAllowed {
+			t.Fatalf("authorize reason = %q, want %q", errResp.Reason, uploads.ReasonMIMETypeNotAllowed)
+		}
+		fileKey, _ := env.authorizeOne("acme", "ord_upload", "metrics.png", "image/png", imageData, "")
+		rec = env.confirm("acme", "ord_upload", fileKey, "")
+		errResp = decodeUploadJSON[uploadErrorResponse](t, rec, http.StatusUnprocessableEntity)
+		if errResp.Reason != uploads.ReasonObjectNotFound {
+			t.Fatalf("confirm reason = %q, want %q", errResp.Reason, uploads.ReasonObjectNotFound)
+		}
+
+		after := scrapeMetricsBody(t, env.metrics)
+		if delta := metricValue(t, after, "upload_validation_passed_total") - passedBefore; delta != 1 {
+			t.Errorf("upload_validation_passed_total delta = %v, want 1", delta)
+		}
+		if delta := metricValue(t, after, `upload_validation_failed_total{reason="MIME_TYPE_NOT_ALLOWED"}`) - mimeBefore; delta != 1 {
+			t.Errorf("MIME_TYPE_NOT_ALLOWED delta = %v, want 1", delta)
+		}
+		if delta := metricValue(t, after, `upload_validation_failed_total{reason="OBJECT_NOT_FOUND"}`) - missingBefore; delta != 1 {
+			t.Errorf("OBJECT_NOT_FOUND delta = %v, want 1", delta)
+		}
 	})
 }

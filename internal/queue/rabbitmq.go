@@ -48,6 +48,24 @@ func EnsureTopology(ch *amqp.Channel) error {
 	return nil
 }
 
+// QueueDepths inspects the named queues and returns their ready message counts.
+func QueueDepths(conn *amqp.Connection, queues ...string) (map[string]int, error) {
+	ch, err := conn.Channel()
+	if err != nil {
+		return nil, fmt.Errorf("open queue inspect channel: %w", err)
+	}
+	defer func() { _ = ch.Close() }()
+	depths := make(map[string]int, len(queues))
+	for _, name := range queues {
+		info, err := ch.QueueDeclarePassive(name, true, false, false, false, nil)
+		if err != nil {
+			return nil, fmt.Errorf("inspect queue %s: %w", name, err)
+		}
+		depths[name] = info.Messages
+	}
+	return depths, nil
+}
+
 // Publisher publishes durable JSON messages to media queues with broker
 // confirms. It is safe for concurrent use.
 type Publisher struct {

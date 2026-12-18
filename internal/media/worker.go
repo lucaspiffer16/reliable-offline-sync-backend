@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
 
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
@@ -33,15 +35,22 @@ type Publisher interface {
 
 // Worker consumes media.process, generates thumbnails, and routes retries/DLQ.
 type Worker struct {
-	pool  *pgxpool.Pool
-	store ObjectStore
-	pub   Publisher
-	cfg   Config
+	pool    *pgxpool.Pool
+	store   ObjectStore
+	pub     Publisher
+	cfg     Config
+	metrics *metrics.Metrics
 }
 
 // NewWorker creates a media worker with retry configuration.
 func NewWorker(pool *pgxpool.Pool, store ObjectStore, pub Publisher, cfg Config) *Worker {
 	return &Worker{pool: pool, store: store, pub: pub, cfg: cfg.normalized()}
+}
+
+// SetMetrics attaches observability recorders to the worker. A nil recorder
+// disables metric updates and queue sampling.
+func (w *Worker) SetMetrics(m *metrics.Metrics) {
+	w.metrics = m
 }
 
 // Run consumes media.process until ctx is cancelled or the channel closes.
@@ -61,6 +70,18 @@ func (w *Worker) Run(ctx context.Context, conn *amqp.Connection) error {
 	deliveries, err := ch.Consume(queue.MediaQueue, "", false, false, false, false, nil)
 	if err != nil {
 		return fmt.Errorf("consume %s: %w", queue.MediaQueue, err)
+	}
+	if w.metrics != nil {
+		runCtx, cancel := context.WithCancel(ctx)
+		monitorDone := make(chan struct{})
+		go func() {
+			defer close(monitorDone)
+			w.monitorQueues(runCtx, conn)
+		}()
+		defer func() {
+			cancel()
+			<-monitorDone
+		}()
 	}
 	for {
 		select {
@@ -84,7 +105,18 @@ func (w *Worker) Run(ctx context.Context, conn *amqp.Connection) error {
 
 // HandleMessage processes one job envelope and routes its terminal outcome.
 // Returning nil means the delivery should be acknowledged.
-func (w *Worker) HandleMessage(ctx context.Context, body []byte) error {
+func (w *Worker) HandleMessage(ctx context.Context, body []byte) (retErr error) {
+	start := time.Now()
+	defer func() {
+		if w.metrics == nil {
+			return
+		}
+		if retErr != nil {
+			w.metrics.RecordMediaJobOutcome("error")
+		}
+		w.metrics.ObserveMediaJobDuration(time.Since(start))
+	}()
+
 	var job Job
 	if err := json.Unmarshal(body, &job); err != nil ||
 		job.RecordUID == "" || job.FileKey == "" ||
@@ -102,6 +134,7 @@ func (w *Worker) HandleMessage(ctx context.Context, body []byte) error {
 	}
 	switch status {
 	case StatusReady, StatusFailed:
+		w.metrics.RecordMediaJobOutcome("noop")
 		return nil
 	case StatusAuthorized:
 		return w.failAndDLQ(ctx, job, attempt, ReasonAssetNotValidated, false)
@@ -146,6 +179,7 @@ func (w *Worker) HandleMessage(ctx context.Context, body []byte) error {
 		"record_uid", job.RecordUID,
 		"file_key", job.FileKey,
 		"derived_key", derivedKey)
+	w.metrics.RecordMediaJobOutcome("ready")
 	return nil
 }
 
@@ -169,6 +203,8 @@ func (w *Worker) handleTransient(ctx context.Context, job Job, attempt int, caus
 	if err := w.pub.PublishRetry(ctx, payload, delay); err != nil {
 		return fmt.Errorf("publish retry: %w", err)
 	}
+	w.metrics.RecordMediaRetry(cause)
+	w.metrics.RecordMediaJobOutcome("retry")
 	slog.Warn("media job transient failure; retry scheduled",
 		"tenant", job.TenantID, "record_uid", job.RecordUID, "file_key", job.FileKey,
 		"attempt", attempt, "cause", cause, "delay", delay)
@@ -198,6 +234,8 @@ func (w *Worker) failAndDLQ(ctx context.Context, job Job, attempt int, reason st
 	if err := w.pub.PublishDLQ(ctx, payload); err != nil {
 		return fmt.Errorf("publish dlq: %w", err)
 	}
+	w.metrics.RecordDLQPlacement(env.Reason)
+	w.metrics.RecordMediaJobOutcome("dlq")
 	slog.Warn("audit event",
 		"event", "dlq_placed",
 		"tenant", env.TenantID,
@@ -206,6 +244,75 @@ func (w *Worker) failAndDLQ(ctx context.Context, job Job, attempt int, reason st
 		"attempt", env.Attempt,
 		"reason", env.Reason)
 	return nil
+}
+
+func (w *Worker) monitorQueues(ctx context.Context, conn *amqp.Connection) {
+	w.sampleQueueMetrics(ctx, conn)
+	ticker := time.NewTicker(w.cfg.MetricsInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.sampleQueueMetrics(ctx, conn)
+		}
+	}
+}
+
+func (w *Worker) sampleQueueMetrics(ctx context.Context, conn *amqp.Connection) {
+	if w.metrics == nil {
+		return
+	}
+	depths, err := queue.QueueDepths(conn, queue.MediaQueue, queue.MediaRetryQueue, queue.MediaDLQ)
+	if err != nil {
+		slog.Warn("sample rabbitmq queue depth failed", "error", err)
+	} else {
+		for name, depth := range depths {
+			w.metrics.SetQueueDepth(name, depth)
+		}
+	}
+	if w.pool == nil {
+		return
+	}
+	age, err := w.queuedAssetAgeSeconds(ctx)
+	if err != nil {
+		slog.Warn("sample media queue age failed", "error", err)
+		return
+	}
+	w.metrics.SetQueueAge(queue.MediaQueue, age)
+}
+
+func (w *Worker) queuedAssetAgeSeconds(ctx context.Context) (float64, error) {
+	rows, err := w.pool.Query(ctx, `SELECT tenant_id FROM public.tenants WHERE status = 'active' ORDER BY tenant_id`)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("list tenants for queue age: %w", err)
+	}
+	tenantIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("collect tenants for queue age: %w", err)
+	}
+	maxAge := 0.0
+	for _, tenantID := range tenantIDs {
+		var age float64
+		err := postgres.TenantTx(ctx, w.pool, tenantID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				SELECT COALESCE(EXTRACT(EPOCH FROM (now() - MIN(queued_at)))::double precision, 0)
+				FROM media_assets
+				WHERE processing_status IN ('validated', 'processing') AND queued_at IS NOT NULL`).Scan(&age)
+		})
+		if err != nil {
+			return 0, fmt.Errorf("query queue age for tenant %q: %w", tenantID, err)
+		}
+		if age > maxAge {
+			maxAge = age
+		}
+	}
+	return maxAge, nil
 }
 
 func (w *Worker) retryDelay(attempt int) time.Duration {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
+	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
 	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/redis"
@@ -36,6 +37,7 @@ type pushEnv struct {
 	service *syncpush.Service
 	handler http.Handler
 	secret  []byte
+	metrics *metrics.Metrics
 }
 
 func newPushEnv(t *testing.T) *pushEnv {
@@ -56,9 +58,12 @@ func newPushEnv(t *testing.T) *pushEnv {
 
 	prov := provision.New(pool)
 	secret := []byte("push-integration-secret")
+	recorder := metrics.New()
+	service := syncpush.NewService(pool, rdb)
+	service.SetMetrics(recorder)
 	env := &pushEnv{
 		t: t, ctx: ctx, pool: pool, prov: prov, rdb: rdb, redisC: redisC,
-		service: syncpush.NewService(pool, rdb), secret: secret,
+		service: service, secret: secret, metrics: recorder,
 	}
 	env.handler = env.buildHandler()
 	t.Cleanup(func() { _ = env.rdb.Close() })
@@ -78,6 +83,7 @@ func (e *pushEnv) buildHandler() http.Handler {
 		ResolveTenant: resolver.Resolve,
 		Puller:        syncpull.NewService(e.pool, e.secret),
 		Pusher:        e.service,
+		Metrics:       e.metrics,
 	})
 }
 
@@ -92,6 +98,7 @@ func (e *pushEnv) reconnectRedis() {
 	}
 	e.rdb = rdb
 	e.service = syncpush.NewService(e.pool, rdb)
+	e.service.SetMetrics(e.metrics)
 	e.handler = e.buildHandler()
 	e.waitRedis()
 }
