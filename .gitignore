@@ -1,4 +1,6 @@
+.DS_Store
 .obsidian/
 .env
 bin/
 coverage.out
+*.test

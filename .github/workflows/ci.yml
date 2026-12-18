@@ -32,5 +32,19 @@ jobs:
           cache: true
       - name: Build
         run: go build ./...
+      - name: Vet
+        run: go vet ./...
       - name: Unit tests
         run: go test -race ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Integration tests
+        run: go test -race -tags=integration ./...
