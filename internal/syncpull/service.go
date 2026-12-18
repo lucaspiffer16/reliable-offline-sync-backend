@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
 )
 
 // Service executes cursor-based pull sync and snapshot reads against the

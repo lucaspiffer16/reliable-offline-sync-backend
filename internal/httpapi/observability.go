@@ -6,7 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
 )
 
 func metricsMiddleware(m *metrics.Metrics) func(http.Handler) http.Handler {

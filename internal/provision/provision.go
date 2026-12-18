@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/tenant"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/tenant"
 )
 
 //go:embed migrations/*.sql

@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
 )
 
 // Service implements two-phase idempotent push sync against the tenant

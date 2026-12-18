@@ -13,11 +13,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/tenant"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpull"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpush"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/tenant"
 )
 
 // Pinger checks canonical PostgreSQL availability for the health endpoint.

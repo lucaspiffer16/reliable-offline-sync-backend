@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/tenant"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpull"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/tenant"
 )
 
 func TestHealthzOK(t *testing.T) {

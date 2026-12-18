@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/tenant"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/tenant"
 )
 
 // TenantResolver checks the control registry for an active tenant whose

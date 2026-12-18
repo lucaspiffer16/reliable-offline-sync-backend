@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
 )
 
 type fakePublisher struct {

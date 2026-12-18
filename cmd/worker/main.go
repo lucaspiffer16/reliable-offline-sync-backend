@@ -11,13 +11,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/config"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/logging"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/config"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/logging"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/media"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/queue"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/storage"
 )
 
 func main() {

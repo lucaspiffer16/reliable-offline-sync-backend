@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/queue"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/tenant"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/queue"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/storage"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/tenant"
 )
 
 // ObjectStore is the storage subset the worker needs.

@@ -1,4 +1,4 @@
-module github.com/lucaspiffer16/reliable-offline-sync-reference-architecture
+module github.com/lucaspiffer16/reliable-offline-sync-backend
 
 go 1.27.4
 

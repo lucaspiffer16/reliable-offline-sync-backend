@@ -1,6 +1,6 @@
 # Dashboard PromQL Queries
 
-PromQL starting points for the dashboards in `docs/architecture/18-observability-dashboards.md`. Scrape the API listener (`127.0.0.1:9090/metrics` default) and worker listener (`127.0.0.1:9091/metrics` default) as separate targets; aggregate across both without job/instance labels where noted.
+PromQL starting points for the dashboards in [`docs/architecture/18-observability-dashboards.md`](https://github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/blob/master/docs/architecture/18-observability-dashboards.md). Scrape the API listener (`127.0.0.1:9090/metrics` default) and worker listener (`127.0.0.1:9091/metrics` default) as separate targets; aggregate across both without job/instance labels where noted.
 
 ## Dashboard 1: Executive Reliability Overview
 

@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/testutil"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/provision"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/testutil"
 )
 
 func TestProvisionTenantIdempotentAndMigratesPerSchema(t *testing.T) {

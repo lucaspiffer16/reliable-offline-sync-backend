@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/media"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/storage"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/media"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/storage"
 )
 
 // Publisher enqueues validated media jobs.

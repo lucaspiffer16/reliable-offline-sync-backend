@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/uploads"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/uploads"
 )
 
 // Uploader executes upload authorization, confirmation, and status reads for

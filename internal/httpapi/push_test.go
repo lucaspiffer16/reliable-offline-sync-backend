@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpush"
 )
 
 type stubPusher struct {

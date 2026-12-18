@@ -16,15 +16,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/metrics"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/redis"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/testutil"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/httpapi"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/metrics"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/provision"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/redis"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpull"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpush"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/testutil"
 )
 
 type pushEnv struct {

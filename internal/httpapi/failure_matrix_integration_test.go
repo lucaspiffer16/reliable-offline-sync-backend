@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpush"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/testutil"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/httpapi"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpush"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/testutil"
 )
 
 func tenantExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tenantID, query string, args ...any) {

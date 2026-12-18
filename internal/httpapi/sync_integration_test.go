@@ -16,12 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/auth"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/httpapi"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/postgres"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/provision"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/syncpull"
-	"github.com/lucaspiffer16/reliable-offline-sync-reference-architecture/internal/testutil"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/auth"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/httpapi"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/postgres"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/provision"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/syncpull"
+	"github.com/lucaspiffer16/reliable-offline-sync-backend/internal/testutil"
 )
 
 const integrationSecret = "integration-secret"
