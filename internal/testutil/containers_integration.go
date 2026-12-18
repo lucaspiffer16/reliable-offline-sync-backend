@@ -67,7 +67,10 @@ func StartPostgresContainer(t *testing.T) *PostgresContainer {
 				"POSTGRES_USER":     "offline_sync",
 				"POSTGRES_PASSWORD": "offline_sync",
 			},
-			WaitingFor: wait.ForListeningPort("5432/tcp").WithStartupTimeout(60 * time.Second),
+			WaitingFor: wait.ForExec([]string{
+				"pg_isready", "-h", "127.0.0.1", "-p", "5432",
+				"-U", "offline_sync", "-d", "offline_sync",
+			}).WithStartupTimeout(60 * time.Second),
 		},
 		Started: true,
 	})
