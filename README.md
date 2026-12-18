@@ -84,8 +84,10 @@ signature = b64(hmac.new(secret, f"{header}.{payload}".encode(), hashlib.sha256)
 print(f"{header}.{payload}.{signature}")
 PY
 )
-curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/sync"
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/sync?since=2026-04-15T10:00:00Z&limit=100"
 ```
+
+`GET /sync` requires `since`; omitting it returns `400 INVALID_REQUEST`. A `200` response contains `records`, `tombstones`, `cursor`, and `has_more`.
 
 The tenant comes only from the validated token; client headers such as `X-Tenant-Id` are ignored. Unknown or inactive tenants and schema version mismatches return `403 FORBIDDEN`.
 
